@@ -1,0 +1,34 @@
+General:
+  GroupAssignment:
+    '10': Experiment
+    '13': Experiment
+    '14': Control
+    '2': Control
+    '3': Experiment
+    '4': Control
+    '5': Control
+    '6': Experiment
+    '7': Experiment
+    '9': Control
+  ImageInfo:
+    image_pixels:
+      x: 133
+      y: 44
+      z: 133
+    pixel_size_um_per_px:
+      x: 0.045
+      y: 0.045
+      z: 0.045
+  outputs_root: 
+Step1:
+  Ch1(pre)_Aivia_result_folder_path: 
+  Ch2(post)_Aivia_result_folder_path: 
+  Maximum_object_distance: 0.25
+Step2:
+  Step1_folder_path: 
+Step3:
+  Step2_csv_path: 
+  edge_threshold_px: 1
+  ellipsoid_shortest_axis_threshold_um: 0.045
+  max_distance: null
+  min_distance: null
