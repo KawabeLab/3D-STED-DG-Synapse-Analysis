@@ -64,7 +64,12 @@ def _compress_int_list_to_ranges(nums: List[int]) -> str:
     return ", ".join(ranges)
 
 def is_AIVIA_intensity_outlier_rows_col_name(col_name:str) -> bool:
-    """Return whether a column name represents an intensity measurement."""
+    """Return whether a column is checked by the intensity-outlier filter.
+
+    Select names containing ``FromAIVIA_`` and Max, Mean, or Min Intensity,
+    as well as names containing ``Std. Dev. Intensity``. Names containing
+    ``Ratio (Ch2/Ch1) - `` or ``Want`` are excluded. Matching is case-sensitive.
+    """
     if ("Ratio (Ch2/Ch1) - " in col_name):
         return False
     if ("Want" in col_name):
@@ -79,23 +84,26 @@ def is_AIVIA_intensity_outlier_rows_col_name(col_name:str) -> bool:
     return False
 
 def keep_mask_intensity_outlier_rows(df: pd.DataFrame) -> pd.Series:
-    """Return rows that pass the AIVIA intensity-outlier check.
+    """Return a keep mask for the AIVIA intensity-outlier check.
 
     The returned Series is a keep mask aligned to ``df.index``:
     ``True`` means the candidate row is kept, and ``False`` means the row is
     excluded by this filter.
 
-    A row is excluded when at least one of the following is true:
-    - any non-Min ``FromAIVIA_*Intensity*`` column is exactly ``0``;
-    - any ``FromAIVIA_*Min Intensity*`` column is exactly ``65535``.
+    Target columns are selected by ``is_AIVIA_intensity_outlier_rows_col_name``:
+    Max, Mean, and Min Intensity names containing ``FromAIVIA_``, and
+    ``Std. Dev. Intensity`` names with or without ``FromAIVIA_``. Ratio columns
+    and ``Want`` columns are ignored.
 
-    Ratio columns and ``Want`` columns are ignored by
-    ``is_AIVIA_intensity_outlier_rows_col_name``. Missing or non-numeric values
-    are coerced to NaN; they are logged but do not trigger exclusion in this
-    function.
+    A row is excluded when any target column without ``Min Intensity`` is
+    exactly ``0``, or any target column containing ``Min Intensity`` is exactly
+    ``65535``. Missing or non-numeric values are coerced to NaN and do not
+    themselves trigger exclusion; they are not separately logged. If no target
+    columns are found, all rows are kept.
 
     Args:
-        df: Step2 DataFrame containing ``FromAIVIA_`` intensity columns.
+        df: Step2 DataFrame containing intensity measurements, including the
+            original values preserved in ``FromAIVIA_`` columns.
 
     Returns:
         Boolean Series with the same index as ``df``. ``True`` means keep.
@@ -144,7 +152,7 @@ def keep_mask_intensity_outlier_rows(df: pd.DataFrame) -> pd.Series:
             row_ranges = ", ".join([str(x) for x in rows_1based])
         logger.info(f"keep_mask_intensity_outlier_rows: {len(rows_1based)} rows excluded (rows: {row_ranges})")
     else:
-        logger.info("keep_mask_intensity_outlier_rows: 0 rows kept.")
+        logger.info("keep_mask_intensity_outlier_rows: 0 rows excluded.")
 
     return ~mask
 
@@ -175,22 +183,22 @@ def _target_columns(df: pd.DataFrame) -> List[str]:
 def keep_mask_rows_below_shortest_axis_threshold(
     df: pd.DataFrame, threshold: float
 ) -> pd.Series:
-    """Return rows that pass the Ellipsoid Shortest Axis threshold check.
+    """Return a keep mask for the Ellipsoid Shortest Axis threshold check.
 
     The returned Series is a keep mask aligned to ``df.index``:
     ``True`` means the candidate row is kept, and ``False`` means the row is
     excluded by this filter.
 
     A row is excluded when any target Shortest Axis column has a numeric value
-    below ``threshold``. Missing or non-numeric values are coerced to NaN; they
-    are logged but do not trigger exclusion in this function. This preserves the
-    previous behavior of ``values.isna() | values.ge(threshold)``.
+    below ``threshold``. Missing or non-numeric values are coerced to NaN and
+    do not themselves trigger exclusion. The log reports aggregate input,
+    kept, and excluded row counts, without a separate count of missing values.
 
     Args:
         df: Step2 DataFrame containing Ch1/Ch2 Ellipsoid Shortest Axis columns.
-        threshold: Inclusive lower bound in µm. Rows with values below this
-            threshold are excluded. If ``None``, this filter is skipped and all
-            rows are kept.
+        threshold: Numeric inclusive lower bound in µm. Rows with values below
+            this threshold are excluded. ``None`` is not a supported setting
+            for disabling this filter; no skip branch is implemented.
 
     Returns:
         Boolean Series with the same index as ``df``. ``True`` means keep.
@@ -232,15 +240,15 @@ def keep_mask_rows_by_distance_range(
     min_distance_inclusive: float,
     max_distance_inclusive: float,
 ) -> pd.Series:
-    """Return rows whose ``Distance`` value is inside the configured range.
+    """Return a keep mask for in-range or missing ``Distance`` values.
 
     The returned Series is a keep mask aligned to ``df.index``:
     ``True`` means the candidate row is kept, and ``False`` means the row is
     excluded by this filter.
 
-    By default, rows with missing or non-numeric ``Distance`` values are kept to
-    preserve the previous behavior. Set ``keep_nan_distance=False`` to exclude
-    those rows.
+    Rows with missing or non-numeric ``Distance`` values are kept. If both
+    bounds are ``None``, all rows are kept. This function has no option to
+    exclude missing or non-numeric distance values.
 
     Args:
         df: Step2 DataFrame. It must contain a ``Distance`` column.
@@ -248,8 +256,6 @@ def keep_mask_rows_by_distance_range(
             ``None``, no lower bound is applied.
         max_distance_inclusive: Inclusive upper bound for ``Distance``. If
             ``None``, no upper bound is applied.
-        keep_nan_distance: Whether NaN/non-numeric Distance values should be
-            kept. Defaults to ``True`` for backward compatibility.
 
     Returns:
         Boolean Series with the same index as ``df``. ``True`` means keep.
@@ -335,7 +341,12 @@ logger.info(f"{X_LOWER=}, {X_UPPER=}, {Y_LOWER=}, {Y_UPPER=}, {Z_LOWER=}, {Z_UPP
 # Edge Remove
 # ==========
 def _edge_sides_series_for_channel(df: pd.DataFrame, ch_prefix: str, restrict_sides: set | None = None):
-    """Return edge-side labels for one channel."""
+    """Return a dictionary of per-side Boolean masks for one channel.
+
+    A mask is True where the bounding box extends beyond that side's boundary;
+    equality to the boundary is not flagged. Sides outside ``restrict_sides``
+    are set to False. Return None and log an error if a required column is absent.
+    """
     bw_col = f"{ch_prefix} Meshes.Bounding Width (µm)"
     bh_col = f"{ch_prefix} Meshes.Bounding Height (µm)"
     bd_col = f"{ch_prefix} Meshes.Bounding Depth (µm)"
@@ -377,7 +388,7 @@ def parse_mesh_id(mesh_name: Any) -> int:
             converted to strings unless they are missing values.
 
     Returns:
-        The first integer found in ``mesh_name``.
+        The first consecutive digit sequence in ``mesh_name``, converted to int.
 
     Raises:
         ValueError: If ``mesh_name`` is missing or does not contain an integer.
@@ -395,36 +406,38 @@ def parse_mesh_id(mesh_name: Any) -> int:
 class SynapseInfo:
     """Information for one pre-post row in the synapse table.
 
-    Each instance represents one row from the Excel table, where one Ch1 object
+    Each instance represents one row from the input DataFrame, where one Ch1 object
     is paired with one Ch2 object.
 
     Attributes:
-        index: Original DataFrame index for the Excel row.
+        index: Input DataFrame index converted to int.
         pre_label: Numeric mesh label parsed from ``Ch1 Object name``.
         post_label: Numeric mesh label parsed from ``Ch2 Object name``.
     """
 
-    index: int          # Original Excel row index, zero-based when applicable.
+    index: int          # Input DataFrame index converted to int; not an Excel row number.
     pre_label: int
     post_label: int
 
 def load_synapse_infos(df: pd.DataFrame) -> List[SynapseInfo]:
-    """Builds synapse row objects from an Excel-derived DataFrame.
+    """Build synapse row objects from an input DataFrame.
 
-    The input table must contain one pre-post pair per row. Required columns
-    include object names for Ch1 and Ch2, center-of-mass coordinates for both
-    channels, and ``Distance``.
+    Each row represents one pre-post pair. The function reads ``Ch1 Object name``
+    and ``Ch2 Object name`` and converts the DataFrame index to int. Coordinates
+    and ``Distance`` are neither read nor validated here. The optional
+    ``source_file`` column is used only to label the log message.
 
     Args:
-        df: DataFrame loaded from the synapse analysis Excel table.
+        df: Synapse candidate DataFrame, normally a per-image subset of the
+            Step2 CSV data, with index values convertible to int.
 
     Returns:
         A list of ``SynapseInfo`` objects in DataFrame iteration order.
 
     Raises:
-        KeyError: If a required column is missing.
-        ValueError: If a row contains invalid object names, missing values, or
-            non-numeric coordinate or distance values.
+        KeyError: If a required object-name column is missing when reading a row.
+        ValueError: If an object name is missing or contains no digits, or if a
+            row index cannot be converted to int.
     """
     synapses: List[SynapseInfo] = []
 
@@ -443,7 +456,7 @@ def load_synapse_infos(df: pd.DataFrame) -> List[SynapseInfo]:
                 )
             )
         except KeyError as e:
-            raise KeyError(f"Missing expected column in Excel: {e}") from e
+            raise KeyError(f"Missing expected column in DataFrame: {e}") from e
         except Exception as e:
             raise ValueError(f"Row {idx}: invalid synapse data: {e}") from e
 
@@ -462,8 +475,8 @@ class SynapseGroup:
     Attributes:
         syn_group_id: Sequential group ID assigned by ``group_synapses``.
         members: Synapse rows that belong to this connected component.
-        types: Human-readable group type. Current values are ``"1-to-1"``,
-            ``"multi"``, and ``"line"``.
+        types: ``"1-to-1"`` for a component containing one row, or ``"multi"``
+            for a component containing more than one row.
     """
 
     syn_group_id: int
@@ -585,8 +598,8 @@ def add_n_m_column_and_count(df:pd.DataFrame,source_file_order: List[str]) -> Tu
         for grp_syn in group_synapses_list:
             label = f"{len(grp_syn.pre_labels)}_{len(grp_syn.post_labels)}"
             if len(grp_syn.pre_labels) > 9 or len(grp_syn.post_labels) > 9:
-                logger.warning("pre or post consists of two or more digits: source_file=%s, group_synapse_id=%d,"
-                "pre_labels=%d, n_pre=%d, post_labels=%d, n_post=%d",
+                logger.warning("Group contains at least 10 pre or post objects: source_file=%s, group_synapse_id=%d, "
+                "pre_labels=%s, n_pre=%d, post_labels=%s, n_post=%d",
                 source,grp_syn.syn_group_id,
                 grp_syn.pre_labels,len(grp_syn.pre_labels),grp_syn.post_labels,len(grp_syn.post_labels)
                 )
@@ -659,7 +672,11 @@ def make_control_experiment_df(df:pd.DataFrame) -> Tuple[pd.DataFrame,pd.DataFra
     return ctrl_df, exp_df
 
 def save_control_experiment_csv(df:pd.DataFrame, output_subdir:Path, base_name:str):
-    """Save control-only, experiment-only, and paired CSV outputs for one dataset."""
+    """Save control-only, experiment-only, and side-by-side CSV outputs.
+
+    The combined CSV aligns the two groups by their reset row indices; it does
+    not match samples or establish statistical pairing between groups.
+    """
     ctrl_df, exp_df = make_control_experiment_df(df=df)
     ctrl_df = ctrl_df.add_suffix("_C")
     exp_df = exp_df.add_suffix("_E")
@@ -874,14 +891,19 @@ def save_csv_excel_per_mouse(
         for sheet_name in per_mouse_order:
             sub_df = dfs_per_mouse[sheet_name]
             sub_df.to_excel(writer, sheet_name=sheet_name, index=False)
-        logger.info(f"Saved Excel. sheets={per_mouse_order} path={per_mouse_excel_path!s}")
+    logger.info(f"Saved Excel. sheets={per_mouse_order} path={per_mouse_excel_path!s}")
 
 
 # ==========
 # Deduplicated Object Measurements
 # ==========
 def blank_duplicated_object_measurements(df:pd.DataFrame) -> pd.DataFrame:
-    """Blank repeated Ch1/Ch2 object measurements within each source image."""
+    """Return a copy with repeated object measurements blanked per source image.
+
+    Keep the first occurrence of each channel's object name within each image.
+    For later occurrences, set that channel's measurement columns, including
+    ``FromAIVIA_`` columns, to NaN. Rows, object names, and ratio columns remain.
+    """
     del_dup_obj_df = df.copy()
     for ch in ["Ch1", "Ch2"]:
         ch_col_names = [
@@ -889,11 +911,11 @@ def blank_duplicated_object_measurements(df:pd.DataFrame) -> pd.DataFrame:
             if str(col).startswith(f"{ch} ") or str(col).startswith(f"FromAIVIA_{ch} ")
             ]
         if f'{ch} Object name' in ch_col_names:
-            logger.info(f"'{ch} Object name' Disabling duplicate data based on (processed per source image file)...")
+            logger.info(f"Blanking repeated {ch} object measurements within each source image...")
             ch_dup_mask = del_dup_obj_df.duplicated(subset=['source_file', f'{ch} Object name'], keep='first')
             ch_col_names.remove(f'{ch} Object name')
             del_dup_obj_df.loc[ch_dup_mask, ch_col_names] = np.nan
-            logger.info(f"Control group ({ch}): {len(ch_dup_mask)}rows,, {ch_dup_mask.sum()}duplicate {ch} data points disabled")
+            logger.info(f"Object measurements ({ch}): input_rows={len(ch_dup_mask)}, {ch_dup_mask.sum()} rows with repeated {ch} measurements blanked")
         else:
             raise ValueError(f"'{ch} Object name' columns is not found. Cannot deduplicate.")
     return del_dup_obj_df
@@ -1095,7 +1117,7 @@ for label in all_labels:
                 #raw_df=dedup_raw[dedup_raw["n vs m (pre_post)"] == label], 
                 #filtered_df=dedup_filtered[dedup_filtered["n vs m (pre_post)"] == label],
                 edge_rem_df=dedup_edge_rem[dedup_edge_rem["n vs m (pre_post)"] == label],
-                #three_face_dict={str(key).removeprefix("Filtered&EdgeRem-"): value[value["n vs m (pre_post)"] == label] for key, value in dedup_edge_three_face.items() if key in pattern_code}
+                #three_face_dict={str(key).removeprefix("Filtered&EdgeRem-"): value[value["n vs m (pre_post)"] == label] for key, value in dedup_edge_three_face.items() if key in pattern_codes}
                 )
         
 
